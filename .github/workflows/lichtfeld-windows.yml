@@ -1,0 +1,54 @@
+name: lichtfeld-windows
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      versao: { description: "tag do LichtFeld", default: "v0.5.5" }
+permissions:
+  contents: write
+jobs:
+  compilar:
+    runs-on: windows-2022
+    timeout-minutes: 330
+    env:
+      VERSAO: ${{ github.event.inputs.versao || 'v0.5.5' }}
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: CUDA 12.8
+        uses: Jimver/cuda-toolkit@v0.2.24
+        with:
+          cuda: "12.8.0"
+          method: local
+      - name: Código do LichtFeld
+        run: git clone --depth 1 --branch $env:VERSAO --recurse-submodules --shallow-submodules https://github.com/MrNeRF/LichtFeld-Studio lf
+      - name: Configurar
+        run: |
+          cmake --version
+          cmake -S lf -B lf/build -G "Visual Studio 17 2022" -A x64 `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows `
+            -DCMAKE_CUDA_ARCHITECTURES="75;86;89;120"
+      - name: Compilar
+        run: cmake --build lf/build --config Release --parallel 4
+      - name: Juntar o executável e as DLLs
+        run: |
+          $exe = Get-ChildItem lf/build -Recurse -Filter "LichtFeld-Studio.exe" | Select-Object -First 1
+          if (-not $exe) { Get-ChildItem lf/build -Recurse -Filter *.exe | Select-Object FullName; throw "executável não encontrado" }
+          New-Item -ItemType Directory pacote | Out-Null
+          Copy-Item "$($exe.DirectoryName)\*" pacote -Recurse
+          Copy-Item "$env:CUDA_PATH\bin\*.dll" pacote -ErrorAction SilentlyContinue
+          Copy-Item lf/LICENSE* pacote
+          "Código-fonte: https://github.com/MrNeRF/LichtFeld-Studio/tree/$env:VERSAO" | Out-File pacote\CODIGO-FONTE.txt
+          & pacote\LichtFeld-Studio.exe --help 2>&1 | Out-File pacote\ajuda.txt
+          Get-Content pacote\ajuda.txt | Select-Object -First 80
+          Compress-Archive pacote\* "LichtFeld-Studio-$env:VERSAO-windows.zip"
+      - uses: actions/upload-artifact@v4
+        with: { name: lichtfeld-windows, path: "LichtFeld-Studio-*-windows.zip", retention-days: 30 }
+      - name: Release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release create "$env:VERSAO-$env:GITHUB_RUN_NUMBER" "LichtFeld-Studio-$env:VERSAO-windows.zip" --repo $env:GITHUB_REPOSITORY `
+            --title "LichtFeld Studio $env:VERSAO para Windows" --notes "Compilado sem mudanças de https://github.com/MrNeRF/LichtFeld-Studio/tree/$env:VERSAO (GPLv3)."
