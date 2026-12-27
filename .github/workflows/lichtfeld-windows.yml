@@ -23,16 +23,44 @@ jobs:
           method: local
       - name: Código do LichtFeld
         run: git clone --depth 1 --branch $env:VERSAO --recurse-submodules --shallow-submodules https://github.com/MrNeRF/LichtFeld-Studio lf
-      - name: Configurar
+      - name: Guarda das bibliotecas já compiladas (vcpkg)
+        uses: actions/cache/restore@v4
+        with:
+          path: C:\vcpkg-cache
+          key: vcpkg-${{ env.VERSAO }}-${{ hashFiles('lf/vcpkg.json') }}
+          restore-keys: vcpkg-${{ env.VERSAO }}-
+      - name: Opções do CMake e da linha de comando (para conferir as receitas)
         run: |
+          New-Item -ItemType Directory -Force info | Out-Null
+          Get-ChildItem lf -Recurse -Include CMakeLists.txt,*.cmake | Select-String -Pattern "option\(|stubgen|STUB" | ForEach-Object { "$($_.Path):$($_.LineNumber): $($_.Line.Trim())" } | Out-File info\cmake-opcoes.txt
+          Get-ChildItem lf/src -Recurse -Include *.cpp,*.hpp,*.h | Select-String -Pattern '"--[a-z][a-z0-9-]+' | ForEach-Object { "$($_.Path):$($_.LineNumber): $($_.Line.Trim())" } | Out-File info\cli-opcoes.txt
+          Get-Content info\cmake-opcoes.txt | Select-Object -First 60
+          "linhas com opções da linha de comando: $((Get-Content info\cli-opcoes.txt).Count)"
+      - uses: actions/upload-artifact@v4
+        with: { name: opcoes, path: info/, retention-days: 30 }
+      - name: Configurar
+        env: { VCPKG_DEFAULT_BINARY_CACHE: "C:\\vcpkg-cache" }
+        run: |
+          New-Item -ItemType Directory -Force C:\vcpkg-cache | Out-Null
           cmake --version
           cmake -S lf -B lf/build -G "Visual Studio 17 2022" -A x64 `
             -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=x64-windows `
             -DCMAKE_CUDA_ARCHITECTURES="75;86;89;120"
+      - name: Salvar a guarda das bibliotecas
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: C:\vcpkg-cache
+          key: vcpkg-${{ env.VERSAO }}-${{ hashFiles('lf/vcpkg.json') }}
       - name: Compilar
-        run: cmake --build lf/build --config Release --parallel 4
+        # Só o programa: a etapa que gera os "stubs" do Python importa o módulo,
+        # que precisa do driver da placa NVIDIA, e o robô do GitHub não tem placa.
+        run: |
+          Get-ChildItem lf/build -Recurse -Filter "*.vcxproj" | Select-Object -ExpandProperty BaseName | Sort-Object | Out-File info\alvos.txt
+          Get-Content info\alvos.txt
+          cmake --build lf/build --config Release --parallel 4 --target LichtFeld-Studio
       - name: Juntar o executável e as DLLs
         run: |
           $exe = Get-ChildItem lf/build -Recurse -Filter "LichtFeld-Studio.exe" | Select-Object -First 1
@@ -41,9 +69,8 @@ jobs:
           Copy-Item "$($exe.DirectoryName)\*" pacote -Recurse
           Copy-Item "$env:CUDA_PATH\bin\*.dll" pacote -ErrorAction SilentlyContinue
           Copy-Item lf/LICENSE* pacote
+          Copy-Item info\* pacote
           "Código-fonte: https://github.com/MrNeRF/LichtFeld-Studio/tree/$env:VERSAO" | Out-File pacote\CODIGO-FONTE.txt
-          & pacote\LichtFeld-Studio.exe --help 2>&1 | Out-File pacote\ajuda.txt
-          Get-Content pacote\ajuda.txt | Select-Object -First 80
           Compress-Archive pacote\* "LichtFeld-Studio-$env:VERSAO-windows.zip"
       - uses: actions/upload-artifact@v4
         with: { name: lichtfeld-windows, path: "LichtFeld-Studio-*-windows.zip", retention-days: 30 }
