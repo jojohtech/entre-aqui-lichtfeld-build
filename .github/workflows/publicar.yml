@@ -1,0 +1,30 @@
+name: Publicar a compilação em partes
+# A release do GitHub aceita arquivos de até 2 GiB; o pacote tem 2,2 GB.
+# Pega o pacote já compilado de uma execução e publica em partes menores.
+on:
+  workflow_dispatch:
+    inputs:
+      execucao: { description: "Número da execução que compilou", required: true }
+permissions: { contents: write, actions: read }
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: lichtfeld-windows, run-id: "${{ inputs.execucao }}", github-token: "${{ github.token }}", path: pacote }
+      - uses: actions/download-artifact@v4
+        with: { name: opcoes, run-id: "${{ inputs.execucao }}", github-token: "${{ github.token }}", path: opcoes }
+      - name: Dividir e conferir
+        run: |
+          ls -l pacote opcoes
+          zip=$(ls pacote/*.zip)
+          sha256sum "$zip" | tee soma.txt
+          unzip -l "$zip" | sort -k1 -n -r | head -40 | tee maiores.txt
+          split -b 1900m -d -a 2 "$zip" "$(basename "$zip")."
+          ls -l *.zip.*
+      - name: Release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release create "v0.5.5-${{ inputs.execucao }}" *.zip.* soma.txt maiores.txt opcoes/* --repo "$GITHUB_REPOSITORY" \
+            --title "LichtFeld Studio v0.5.5 para Windows (em partes)" \
+            --notes "Compilado sem mudanças de https://github.com/MrNeRF/LichtFeld-Studio/tree/v0.5.5 (GPLv3). Juntar as partes: cat *.zip.* > pacote.zip"
